@@ -11,9 +11,10 @@
     "build": "tsc --project tsconfig.build.json",
     "build:watch": "tsc --project tsconfig.build.json --watch",
     "clean": "rm -rf dist",
-    "lint": "ESLINT_USE_FLAT_CONFIG=false eslint 'src/**/*.{ts,tsx}'",
-    "lint:fix": "ESLINT_USE_FLAT_CONFIG=false eslint 'src/**/*.{ts,tsx}' --fix",
-    "prepublishOnly": "npm run clean && npm run build"
+    "lint": "ESLINT_USE_FLAT_CONFIG=false eslint '{src,test}/**/*.{ts,tsx}'",
+    "lint:fix": "ESLINT_USE_FLAT_CONFIG=false eslint '{src,test}/**/*.{ts,tsx}' --fix",
+    "prepublishOnly": "npm run clean && npm run build",
+    "test": "rm -rf .test-build && tsc --project tsconfig.test.json && node --test --experimental-test-coverage --test-coverage-exclude='.test-build/test/**' --test-coverage-exclude='test/**' --test-coverage-lines=90 --test-coverage-functions=90 --test-coverage-branches=80 '.test-build/test/**/*.test.js'"
   },
   "dependencies": {
     "@aws-sdk/client-sns": "^3.418.0",
@@ -21,14 +22,12 @@
     "ajv": "^8.12.0",
     "ajv-formats": "^2.1.1",
     "http-status-codes": "^2.3.0",
-    "luxon": "^3.5.0",
-    "uuid": "^13.0.0"
+    "luxon": "^3.5.0"
   },
   "devDependencies": {
     "@types/aws-lambda": "^8.10.122",
     "@types/luxon": "^3.4.2",
-    "@types/node": "^18.19.76",
-    "@types/uuid": "^9.0.4",
+    "@types/node": "^26.6.12",
     "@typescript-eslint/eslint-plugin": "^8.0.0",
     "@typescript-eslint/parser": "^8.0.0",
     "eslint": "^9.4.0",

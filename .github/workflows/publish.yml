@@ -1,8 +1,25 @@
 name: Publish to npm
 
+# Publishes when a version tag is pushed, e.g. `1.2.0` or `v1.2.0`.
+#
+# Release flow:
+#   1. Merge the pull request into `develop`.
+#   2. Tag the merged commit and push the tag:
+#        git fetch origin && git tag 1.2.0 origin/develop && git push origin 1.2.0
+#      (creating a GitHub Release with a new tag does the same thing).
+#
+# The tag is the version: `package.json` in the repository is not bumped.
+# A tag on a commit that is not in `develop` is refused, so nothing unmerged can reach npm.
+
 on:
-  release:
-    types: [published]
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+*'
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
 
 jobs:
   publish:
@@ -11,31 +28,56 @@ jobs:
 
     permissions:
       contents: read
-      id-token: write  # needed for npm provenance
+      id-token: write # npm provenance / trusted publishing (OIDC)
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the tag is on develop
+        run: |
+          git fetch --no-tags origin develop
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/develop; then
+            echo "::error::Tag $GITHUB_REF_NAME points to $GITHUB_SHA, which is not in develop. Merge first, then tag the merged commit."
+            exit 1
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version-file: '.node-version'
           cache: 'npm'
           registry-url: 'https://registry.npmjs.org'
 
       - name: Set version from tag
         run: |
-          VERSION=${GITHUB_REF_NAME#v}
-          npm version $VERSION --no-git-tag-version
+          VERSION="${GITHUB_REF_NAME#v}"
+          PACKAGE_NAME="$(node -p "require('./package.json').name")"
+          if npm view "$PACKAGE_NAME@$VERSION" version >/dev/null 2>&1; then
+            echo "::error::$PACKAGE_NAME@$VERSION is already on npm. Use a new version number."
+            exit 1
+          fi
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Test
+        run: npm test
 
       - name: Build
         run: npm run build
 
       - name: Publish
-        run: npm publish --access public --provenance
+        # A pre-release tag (1.2.0-beta.1) goes to the `next` dist-tag so it never becomes `latest`.
+        run: |
+          if [[ "$VERSION" == *-* ]]; then DIST_TAG=next; else DIST_TAG=latest; fi
+          npm publish --access public --provenance --tag "$DIST_TAG"
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
