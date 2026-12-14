@@ -7,7 +7,18 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ---
 
-## [Unreleased]
+## [1.1.3]
+
+### Added
+- `README.md`, shown on the npm page.
+
+### Changed
+- Releases are automatic: every merge to `develop` that changes the package publishes the next patch
+  version, tags the commit and creates the GitHub Release. A specific version can be typed when running
+  the workflow by hand. Publishing authenticates with npm Trusted Publishing; the `NPM_TOKEN` secret is
+  no longer used.
+
+## [1.1.2] — 2026-12-14
 
 ### Added
 - Unit tests (`npm test`, Node's built-in test runner, no extra dependencies) for the handlers, the
