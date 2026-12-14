@@ -1,7 +1,9 @@
 import {StatusCodes} from 'http-status-codes';
 import Ajv, {ValidateFunction} from 'ajv';
 import addFormats from 'ajv-formats';
-import {v4 as uuidv4} from 'uuid';
+// `randomUUID` (RFC 4122 v4) instead of the `uuid` package: `uuid` >= 12 is ESM-only and the Lambda
+// Node.js runtime rejects `require()` of an ES module from this CommonJS build (`ERR_REQUIRE_ESM`).
+import {randomUUID as uuidv4} from 'node:crypto';
 import {PublishCommand, SNSClient} from '@aws-sdk/client-sns';
 import {APIGatewayProxyEvent, Context, SQSEvent} from 'aws-lambda';
 

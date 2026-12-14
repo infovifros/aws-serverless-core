@@ -7,6 +7,18 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ---
 
+## [Unreleased]
+
+### Changed
+- Request and trace IDs come from `node:crypto` `randomUUID()`; the `uuid` dependency is gone. `uuid` 13 is
+  ESM-only and the Lambda Node.js runtime refused to `require()` it from this CommonJS build, so every
+  handler built on this library failed to load once deployed (`ERR_REQUIRE_ESM`).
+- Built, linted and published with Node.js 26 (`.node-version`). `engines.node` stays `>=22`, so services
+  that have not moved to `nodejs26.x` yet can still install it.
+- Publishing is triggered by pushing a version tag on a commit that is in `develop` (see
+  `.github/workflows/publish.yml`); a GitHub Release is no longer required.
+- Dependencies updated within their ranges; `npm audit` reports 0 vulnerabilities.
+
 ## [1.0.0] — 2026-04-08
 
 ### Added
