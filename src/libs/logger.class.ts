@@ -144,19 +144,35 @@ export class Logger implements LogInterface {
    * - Plain objects       — each key is checked against `maskConfig`; nested
    *                         objects are masked recursively so sensitive fields
    *                         are protected regardless of nesting depth.
+   * - Circular references — an object that contains itself (directly or through
+   *                         its children) is replaced with `'[Circular]'` at the
+   *                         point where it repeats, instead of recursing forever.
+   *
+   * @param ancestors - Objects on the path from the root to `value`; internal.
    */
-  private maskSensitiveFields(value: unknown): unknown {
+  private maskSensitiveFields(value: unknown, ancestors: Set<object> = new Set()): unknown {
     if (value === null || typeof value !== 'object') return value;
     if (value instanceof Error) return value;
-    if (Array.isArray(value)) return value.map((item) => this.maskSensitiveFields(item));
+    if (ancestors.has(value)) return '[Circular]';
 
-    const maskedObject: Record<string, unknown> = {};
-    for (const [fieldKey, fieldValue] of Object.entries(value as Record<string, unknown>)) {
-      maskedObject[fieldKey] = this.maskConfig[fieldKey]
-        ? this.maskConfig[fieldKey](fieldValue as string)
-        : this.maskSensitiveFields(fieldValue);
+    ancestors.add(value);
+    let maskedValue: unknown;
+
+    if (Array.isArray(value)) {
+      maskedValue = value.map((item) => this.maskSensitiveFields(item, ancestors));
+    } else {
+      const maskedObject: Record<string, unknown> = {};
+      for (const [fieldKey, fieldValue] of Object.entries(value as Record<string, unknown>)) {
+        maskedObject[fieldKey] = this.maskConfig[fieldKey]
+          ? this.maskConfig[fieldKey](fieldValue as string)
+          : this.maskSensitiveFields(fieldValue, ancestors);
+      }
+      maskedValue = maskedObject;
     }
-    return maskedObject;
+
+    // Only ancestors count: the same object appearing twice side by side is not a cycle.
+    ancestors.delete(value);
+    return maskedValue;
   }
 
   // ── Masking functions ──────────────────────────────────────────────────────

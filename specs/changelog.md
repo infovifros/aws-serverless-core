@@ -9,6 +9,15 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Added
+- Unit tests (`npm test`, Node's built-in test runner, no extra dependencies) for the handlers, the
+  logger, the DynamoDB model and the compression helpers. CI and the publish workflow run them, with a
+  coverage gate of 90% lines / 90% functions / 80% branches.
+
+### Fixed
+- `Logger` no longer overflows the stack when a logged object contains a circular reference; the
+  repeated object is logged as `[Circular]`.
+
 ### Changed
 - Request and trace IDs come from `node:crypto` `randomUUID()`; the `uuid` dependency is gone. `uuid` 13 is
   ESM-only and the Lambda Node.js runtime refused to `require()` it from this CommonJS build, so every
