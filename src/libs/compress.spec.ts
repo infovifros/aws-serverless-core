@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
 import {brotliDecompressSync, gunzipSync} from 'node:zlib';
 
-import {compressAndEncodeBrotli, compressAndEncodeGzip} from '../src/libs/compress';
+import {compressAndEncodeBrotli, compressAndEncodeGzip} from './compress';
 
 describe('compress', () => {
   const payload = JSON.stringify({items: Array.from({length: 50}, (_unused, index) => ({index, name: 'ñandú'}))});

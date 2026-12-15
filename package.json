@@ -11,10 +11,10 @@
     "build": "tsc --project tsconfig.build.json",
     "build:watch": "tsc --project tsconfig.build.json --watch",
     "clean": "rm -rf dist",
-    "lint": "ESLINT_USE_FLAT_CONFIG=false eslint '{src,test}/**/*.{ts,tsx}'",
-    "lint:fix": "ESLINT_USE_FLAT_CONFIG=false eslint '{src,test}/**/*.{ts,tsx}' --fix",
+    "lint": "ESLINT_USE_FLAT_CONFIG=false eslint 'src/**/*.{ts,tsx}'",
+    "lint:fix": "ESLINT_USE_FLAT_CONFIG=false eslint 'src/**/*.{ts,tsx}' --fix",
     "prepublishOnly": "npm run clean && npm run build",
-    "test": "rm -rf .test-build && tsc --project tsconfig.test.json && node --test --experimental-test-coverage --test-coverage-exclude='.test-build/test/**' --test-coverage-exclude='test/**' --test-coverage-lines=90 --test-coverage-functions=90 --test-coverage-branches=80 '.test-build/test/**/*.test.js'"
+    "test": "rm -rf .test-build && tsc --project tsconfig.test.json && node --test --experimental-test-coverage --test-coverage-exclude='**/*.spec.js' --test-coverage-exclude='**/*.spec.ts' --test-coverage-exclude='**/testing/**' --test-coverage-lines=90 --test-coverage-functions=90 --test-coverage-branches=80 '.test-build/**/*.spec.js'"
   },
   "dependencies": {
     "@aws-sdk/client-sns": "^3.418.0",

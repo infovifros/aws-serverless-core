@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
 
-import {Logger} from '../src/libs/logger.class';
-import {consoleCalls, silenceConsole} from './helpers';
+import {Logger} from './logger.class';
+import {consoleCalls, silenceConsole} from '../testing/test-helpers';
 
 describe('Logger', () => {
   silenceConsole();
