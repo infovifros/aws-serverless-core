@@ -3,10 +3,11 @@ import {afterEach, beforeEach, describe, it, mock} from 'node:test';
 import {gunzipSync} from 'node:zlib';
 import {PublishCommand} from '@aws-sdk/client-sns';
 
-import {APIAsyncHandler, APIHandler, HandlerError, HandlerResponse} from '../src/libs/base-handle.class';
-import {LambdaResponseLogger, Resources} from '../src/interfaces/handler.interface';
-import {Logger} from '../src/libs/logger.class';
-import {UUID_PATTERN, buildApiEvent, silenceConsole} from './helpers';
+import {APIAsyncHandler, APIHandler, EventSQSHandler, HandlerError, HandlerResponse} from './base-handle.class';
+import {LambdaResponseLogger, Resources} from '../interfaces/handler.interface';
+import * as compressModule from './compress';
+import {Logger} from './logger.class';
+import {UUID_PATTERN, buildApiEvent, silenceConsole} from '../testing/test-helpers';
 
 type LambdaResult = {
   statusCode: number;
@@ -160,6 +161,23 @@ describe('APIHandler', () => {
       assert.equal(result.isBase64Encoded, true);
       assert.equal(result.headers?.['content-encoding'], 'gzip');
       assert.deepEqual(JSON.parse(gunzipSync(Buffer.from(result.body as string, 'base64')).toString('utf8')), body);
+    });
+
+    it('sends the body uncompressed when gzip fails', async () => {
+      const compressMock = mock.method(compressModule, 'compressAndEncodeGzip', async () => {
+        throw new Error('zlib is unavailable');
+      });
+
+      try {
+        const result = await respondWith(new HandlerResponse({id: 1}), buildApiEvent({headers: {'accept-encoding': 'gzip'}}));
+
+        assert.equal(compressMock.mock.callCount(), 1);
+        assert.equal(result.isBase64Encoded, false);
+        assert.equal(result.headers?.['content-encoding'], undefined);
+        assert.deepEqual(JSON.parse(result.body as string), {id: 1});
+      } finally {
+        compressMock.mock.restore();
+      }
     });
 
     it('does not mark an empty response as gzip', async () => {
@@ -413,5 +431,109 @@ describe('APIAsyncHandler', () => {
 
     assert.equal(context.callbackWaitsForEmptyEventLoop, false);
     assert.equal(result.body, JSON.stringify({id: 'abc'}));
+  });
+});
+
+function buildSqsEvent(bodies: string[]): Record<string, unknown> {
+  return {Records: bodies.map((body, index) => ({messageId: `message-${index + 1}`, body}))};
+}
+
+async function invokeSqs(event: Record<string, unknown>, options?: ConstructorParameters<typeof EventSQSHandler>[1]) {
+  const receivedArguments: unknown[][] = [];
+  const sqsHandler = new EventSQSHandler(async (...handlerArguments: unknown[]) => {
+    receivedArguments.push(handlerArguments);
+    return new HandlerResponse({processed: (handlerArguments[0] as unknown[]).length});
+  }, options);
+
+  const result = (await sqsHandler.lambdaHandler(event, {})) as LambdaResult;
+  return {result, receivedArguments};
+}
+
+describe('EventSQSHandler', () => {
+  silenceConsole();
+
+  it('parses every record body and adds its messageId', async () => {
+    const event = buildSqsEvent([JSON.stringify({orderId: 'o-1'}), JSON.stringify({orderId: 'o-2'})]);
+    const {result, receivedArguments} = await invokeSqs(event, {resourcesToLoad: [Resources.STATUS_CODES]});
+
+    assert.deepEqual(receivedArguments[0][0], [
+      {orderId: 'o-1', messageId: 'message-1'},
+      {orderId: 'o-2', messageId: 'message-2'},
+    ]);
+    assert.equal(receivedArguments[0][1], event);
+    assert.ok((receivedArguments[0][2] as Record<string, unknown>)[Resources.STATUS_CODES]);
+    assert.equal(result.body, JSON.stringify({processed: 2}));
+  });
+
+  it('answers 400 when the event has no Records array', async () => {
+    const {result, receivedArguments} = await invokeSqs({});
+
+    assert.equal(result.statusCode, 400);
+    assert.equal(result.body, JSON.stringify('SQS event must contain a Records array'));
+    assert.equal(receivedArguments.length, 0);
+  });
+
+  it('rejects the whole batch with 400 when one record is not JSON', async () => {
+    const {result, receivedArguments} = await invokeSqs(buildSqsEvent([JSON.stringify({orderId: 'o-1'}), 'not json']));
+
+    assert.equal(result.statusCode, 400);
+    assert.match(result.body as string, /Failed to parse SQS record body for message message-2/);
+    assert.equal(receivedArguments.length, 0);
+  });
+
+  it('validates the parsed records against the schema', async () => {
+    const schemaValidator = {
+      type: 'array',
+      items: {type: 'object', required: ['orderId'], properties: {orderId: {type: 'string'}}},
+    };
+
+    const valid = await invokeSqs(buildSqsEvent([JSON.stringify({orderId: 'o-1'})]), {schemaValidator});
+    assert.equal(valid.result.statusCode, 200);
+
+    const invalid = await invokeSqs(buildSqsEvent([JSON.stringify({total: 3})]), {schemaValidator});
+    assert.equal(invalid.result.statusCode, 409);
+    assert.match(invalid.result.body as string, /must have required property 'orderId'/);
+    assert.equal(invalid.receivedArguments.length, 0);
+  });
+});
+
+describe('HandlerResponse', () => {
+  it('defaults to 200 and no options', () => {
+    const response = new HandlerResponse({id: 1});
+
+    assert.deepEqual(response.body, {id: 1});
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.options, undefined);
+  });
+
+  it('keeps the status code it is given', () => {
+    assert.equal(new HandlerResponse('created', 201).statusCode, 201);
+  });
+});
+
+describe('HandlerError', () => {
+  it('defaults to 500, with stack capture and alerting on', () => {
+    const error = new HandlerError('something broke');
+
+    assert.ok(error instanceof Error);
+    assert.equal(error.name, 'HandlerError');
+    assert.equal(error.message, 'something broke');
+    assert.equal(error.statusCode, 500);
+    assert.equal(error.captureStackTraceFlag, true);
+    assert.equal(error.alertFlag, true);
+  });
+
+  it('serialises a structured message to JSON', () => {
+    const error = new HandlerError({errorKey: 'ITEM_NOT_FOUND', errorMessage: 'Item not found'}, 404);
+
+    assert.deepEqual(JSON.parse(error.message), {errorKey: 'ITEM_NOT_FOUND', errorMessage: 'Item not found'});
+    assert.equal(error.statusCode, 404);
+  });
+
+  it('records the stack and alert flags it is given', () => {
+    const error = new HandlerError('validation', 409, false, false);
+
+    assert.equal(error.captureStackTraceFlag, false);
+    assert.equal(error.alertFlag, false);
   });
 });

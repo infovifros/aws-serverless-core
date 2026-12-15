@@ -10,8 +10,8 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 
-import {DynamoDBBaseModel, hasConfiguredEndpoint, isOffline} from '../src/libs/dynamodb.class';
-import {silenceConsole} from './helpers';
+import {DynamoDBBaseModel, hasConfiguredEndpoint, isOffline} from './dynamodb.class';
+import {silenceConsole} from '../testing/test-helpers';
 
 const TABLE_NAME = 'unit-test-table';
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
