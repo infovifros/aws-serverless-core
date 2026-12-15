@@ -125,7 +125,11 @@ await itemsModel.delete({PK: 'ITEM#1', SK: 'META'}, true); // removes the item
 - `create` and `update` stamp `createdAt` / `updatedAt`.
 - `query` follows `LastEvaluatedKey` until every page is read, or until `Limit` items are collected.
 - `batchGet` splits the keys into requests of 100 and retries unprocessed keys.
-- `getConfigurations()` points at DynamoDB Local (`http://localhost:8000`) when `IS_OFFLINE=true`.
+- `query` sends `ExpressionAttributeNames` only when there are names to send, so a key condition can be
+  written with or without `#name` placeholders.
+- `getConfigurations()` returns the options untouched when the SDK already has an endpoint
+  (`AWS_ENDPOINT_URL` or `AWS_ENDPOINT_URL_DYNAMODB`, e.g. the AWS Emulator). Without one, and with
+  `IS_OFFLINE=true`, it points at DynamoDB Local (`http://localhost:8000`).
   `@aws-sdk/client-dynamodb` is not a dependency of this package; install it in your service.
 
 ## Compression

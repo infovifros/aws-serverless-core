@@ -10,7 +10,7 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 
-import {DynamoDBBaseModel, isOffline} from '../src/libs/dynamodb.class';
+import {DynamoDBBaseModel, hasConfiguredEndpoint, isOffline} from '../src/libs/dynamodb.class';
 import {silenceConsole} from './helpers';
 
 const TABLE_NAME = 'unit-test-table';
@@ -35,15 +35,22 @@ describe('DynamoDBBaseModel', () => {
   silenceConsole();
 
   describe('configuration', () => {
-    const previousOffline = process.env.IS_OFFLINE;
+    const variableNames = ['IS_OFFLINE', 'AWS_ENDPOINT_URL', 'AWS_ENDPOINT_URL_DYNAMODB'];
+    const previousValues = variableNames.map((variableName) => process.env[variableName]);
 
     afterEach(() => {
-      if (previousOffline === undefined) delete process.env.IS_OFFLINE;
-      else process.env.IS_OFFLINE = previousOffline;
+      variableNames.forEach((variableName, index) => {
+        if (previousValues[index] === undefined) delete process.env[variableName];
+        else process.env[variableName] = previousValues[index];
+      });
     });
 
-    it('points at DynamoDB Local when IS_OFFLINE is true', () => {
+    it('points at DynamoDB Local when IS_OFFLINE is true and no endpoint is configured', () => {
       process.env.IS_OFFLINE = 'true';
+      delete process.env.AWS_ENDPOINT_URL;
+      delete process.env.AWS_ENDPOINT_URL_DYNAMODB;
+
+      assert.equal(hasConfiguredEndpoint(), false);
 
       assert.equal(isOffline(), true);
       assert.deepEqual(DynamoDBBaseModel.getConfigurations({region: 'eu-west-1'}), {
@@ -52,6 +59,19 @@ describe('DynamoDBBaseModel', () => {
         endpoint: 'http://localhost:8000',
       });
     });
+
+    for (const variableName of ['AWS_ENDPOINT_URL', 'AWS_ENDPOINT_URL_DYNAMODB']) {
+      it(`leaves the endpoint to the SDK when ${variableName} is set, even offline`, () => {
+        process.env.IS_OFFLINE = 'true';
+        delete process.env.AWS_ENDPOINT_URL;
+        delete process.env.AWS_ENDPOINT_URL_DYNAMODB;
+        process.env[variableName] = 'https://127.0.0.1:9297';
+
+        assert.equal(hasConfiguredEndpoint(), true);
+        assert.deepEqual(DynamoDBBaseModel.getConfigurations({region: 'eu-west-1'}), {region: 'eu-west-1'});
+        assert.deepEqual(DynamoDBBaseModel.getConfigurations(), {});
+      });
+    }
 
     it('returns the given options, or an empty object, when not offline', () => {
       delete process.env.IS_OFFLINE;
@@ -194,6 +214,15 @@ describe('DynamoDBBaseModel', () => {
       assert.equal(sendMock.mock.callCount(), 2);
       assert.equal(sentCommand(0).input.Limit, 3);
       assert.equal(sentCommand(1).input.Limit, 1);
+    });
+
+    it('sends no ExpressionAttributeNames when the request has none (DynamoDB rejects an empty map)', async () => {
+      const {model, sentCommand} = buildModel([{Items: [{id: 1}]}]);
+
+      await model.query({KeyConditionExpression: 'PK = :pk', ExpressionAttributeValues: {':pk': 'ITEM#1'}} as never);
+
+      assert.equal(sentCommand(0).input.ExpressionAttributeNames, undefined);
+      assert.equal(sentCommand(0).input.KeyConditionExpression, 'PK = :pk');
     });
 
     it('returns an empty list when the table answers with no items', async () => {

@@ -19,8 +19,11 @@ import {
 import {Logger} from './logger.class';
 import {DateTime} from 'luxon';
 
-// import {DynamoDBClient} from '@aws-sdk/client-dynamodb';
 export const isOffline = (): boolean => process.env.IS_OFFLINE === 'true';
+
+/** True when the standard AWS SDK variables already point DynamoDB at a custom endpoint. */
+export const hasConfiguredEndpoint = (): boolean =>
+  Boolean(process.env.AWS_ENDPOINT_URL_DYNAMODB || process.env.AWS_ENDPOINT_URL);
 
 export class DynamoDBBaseModel {
   readonly tableName: string;
@@ -33,8 +36,16 @@ export class DynamoDBBaseModel {
     this.logger = new Logger();
   }
 
+  /**
+   * Client configuration for `new DynamoDBClient(...)`.
+   *
+   * When an endpoint is already configured through the standard SDK variables (`AWS_ENDPOINT_URL` or
+   * `AWS_ENDPOINT_URL_DYNAMODB`, as the AWS Emulator setup does), the options are returned untouched and
+   * the SDK resolves the endpoint by itself. Only without one, and with `IS_OFFLINE=true`, it points at
+   * DynamoDB Local on `http://localhost:8000`.
+   */
   static getConfigurations(options?: any) {
-    if (isOffline()) {
+    if (isOffline() && !hasConfiguredEndpoint()) {
       return {
         credentials: {
           accessKeyId: 'DEFAULTACCESSKEY', // needed if you don't have aws credentials at all in env,
@@ -90,7 +101,7 @@ export class DynamoDBBaseModel {
     };
     const command = new GetCommand(params);
     const results = await this.client.send(command);
-    this.logger.info(`[READ] Items retrieved, total result:${results?.Item?.length}`);
+    this.logger.info('[READ] Read finished', {found: Boolean(results?.Item)});
     return results;
   }
 
@@ -139,6 +150,10 @@ export class DynamoDBBaseModel {
     const {ProjectionExpression, ExpressionAttributeNames: ProjectionExpressionAttributeNames} =
       this.processProjectionExpression(processProjectionExpression);
 
+    // DynamoDB rejects an empty ExpressionAttributeNames map, so it is only sent when it has entries.
+    const mergedAttributeNames = {...ExpressionAttributeNames, ...ProjectionExpressionAttributeNames};
+    const queryAttributeNames = Object.keys(mergedAttributeNames).length > 0 ? mergedAttributeNames : undefined;
+
     let totalResults: any[] = [];
     let lastEvaluatedKey = undefined;
     let currentLimit = Limit;
@@ -154,7 +169,7 @@ export class DynamoDBBaseModel {
         Limit: currentLimit,
         ScanIndexForward,
         QueryFilter,
-        ExpressionAttributeNames: {...ExpressionAttributeNames, ...ProjectionExpressionAttributeNames},
+        ExpressionAttributeNames: queryAttributeNames,
         FilterExpression,
         ProjectionExpression,
         ExclusiveStartKey: lastEvaluatedKey, // Set the last evaluated key to handle pagination
