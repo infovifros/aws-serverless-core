@@ -147,7 +147,7 @@ npm run build
 ```
 
 Tests live next to the file they test: `src/libs/logger.class.ts` is tested by
-`src/libs/logger.class.test.ts`. There is no separate `test/` folder. Helpers shared by several tests are
+`src/libs/logger.class.spec.ts`. There is no separate `test/` folder. Helpers shared by several tests are
 in `src/testing/`. Neither the tests nor that folder are compiled into `dist/` or published.
 
 ## Releasing
