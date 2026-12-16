@@ -54,6 +54,12 @@ describe('Logger', () => {
     assert.deepEqual(JSON.parse(consoleCalls('info')[0][1] as string), {phoneNumber: '1234', email: ''});
   });
 
+  it('logs an undefined detail', () => {
+    logger.info('nothing', undefined);
+
+    assert.deepEqual(consoleCalls('info')[0], ['INFO nothing', 'undefined']);
+  });
+
   it('serialises Error instances with name, message and stack', () => {
     logger.error('failed', new TypeError('boom'));
 

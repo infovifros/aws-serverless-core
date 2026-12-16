@@ -7,7 +7,7 @@ import {APIAsyncHandler, APIHandler, EventSQSHandler, HandlerError, HandlerRespo
 import {LambdaResponseLogger, Resources} from '../interfaces/handler.interface';
 import * as compressModule from './compress';
 import {Logger} from './logger.class';
-import {UUID_PATTERN, buildApiEvent, silenceConsole} from '../testing/test-helpers';
+import {UUID_PATTERN, buildApiEvent, consoleCalls, silenceConsole} from '../testing/test-helpers';
 
 type LambdaResult = {
   statusCode: number;
@@ -370,10 +370,87 @@ describe('APIHandler', () => {
         headers: Record<string, string>;
         body: Record<string, string>;
       };
-      assert.equal(alertedEvent.headers.authorization, '<redacted>');
+      assert.equal(alertedEvent.headers.authorization, '***MASKED***');
       assert.equal(alertedEvent.headers.host, 'api.example.com');
       assert.deepEqual(alertedEvent.body, {base64: '<redacted>', fileName: 'photo.png'});
       assert.doesNotMatch(publishCommand.input.Message as string, /secret-token|AAAA/);
+    });
+
+    it('leaves no credential in the alert, wherever the request carries it', async () => {
+      process.env.SNS_TOPIC_ARN_API_ERROR = 'arn:aws:sns:us-east-1:000000000000:errors';
+      const apiHandler = failingHandler(new HandlerError('boom'));
+      const sendMock = mockSns(apiHandler, async () => ({}));
+
+      await apiHandler.lambdaHandler(
+        buildApiEvent({
+          headers: {Authorization: 'Bearer leak-1', 'x-user-token': 'leak-2'},
+          body: JSON.stringify({user: 'ana', password: 'leak-3'}),
+          queryStringParameters: {token: 'leak-4'},
+          rawQueryString: 'token=leak-4',
+        }),
+        {},
+      );
+
+      const message = sendMock.mock.calls[0].arguments[0].input.Message as string;
+      assert.doesNotMatch(message, /leak-/);
+      assert.match(message, /ana/);
+    });
+
+    it('sends nothing of a body that is not JSON, and still answers', async () => {
+      process.env.SNS_TOPIC_ARN_API_ERROR = 'arn:aws:sns:us-east-1:000000000000:errors';
+      const sqsHandler = new EventSQSHandler(async () => new HandlerResponse({}));
+      const sendMock = mockSns(sqsHandler as unknown as APIHandler, async () => ({}));
+
+      const result = (await sqsHandler.lambdaHandler({body: 'password=leak'}, {})) as LambdaResult;
+
+      assert.equal(result.statusCode, 400);
+      assert.doesNotMatch(sendMock.mock.calls[0].arguments[0].input.Message as string, /leak/);
+    });
+
+    it('still answers the caller when the shortened alert fails too', async () => {
+      process.env.SNS_TOPIC_ARN_API_ERROR = 'arn:aws:sns:us-east-1:000000000000:errors';
+      const apiHandler = failingHandler(new HandlerError('boom', 503));
+      const sendMock = mockSns(apiHandler, async () => {
+        throw {Message: 'Invalid parameter: Message too long'};
+      });
+
+      const result = (await apiHandler.lambdaHandler(buildApiEvent(), {})) as LambdaResult;
+
+      assert.equal(result.statusCode, 503);
+      assert.equal(sendMock.mock.callCount(), 2);
+    });
+
+    it('sends the response headers of the error', async () => {
+      const error = new HandlerError('Busy', 429, false, false, {'Retry-After': '30'});
+
+      const result = (await failingHandler(error).lambdaHandler(buildApiEvent(), {})) as LambdaResult;
+
+      assert.deepEqual(result, {statusCode: 429, body: JSON.stringify('Busy'), headers: {'Retry-After': '30'}});
+    });
+
+    it('logs a server fault as an error with its stack, and a client error as a warning without it', async () => {
+      await failingHandler(new HandlerError('Not found', 404)).lambdaHandler(buildApiEvent(), {});
+      assert.equal(consoleCalls('error').length, 0);
+      const [warning] = consoleCalls('warn').map((call) => JSON.parse(call[1] as string) as Record<string, unknown>);
+      assert.deepEqual(warning, {statusCode: 404, name: 'HandlerError', message: 'Not found'});
+
+      await failingHandler(new HandlerError('Database down', 500)).lambdaHandler(buildApiEvent(), {});
+      assert.match(consoleCalls('error')[0][1] as string, /Database down.*stack/);
+    });
+
+    it('gives load() the event and the context', async () => {
+      const received: unknown[] = [];
+      class ConfiguredHandler extends APIHandler {
+        protected async load(...loadArguments: unknown[]): Promise<void> {
+          received.push(...loadArguments);
+        }
+      }
+      const event = buildApiEvent();
+      const context = {awsRequestId: 'request-1'};
+
+      await new ConfiguredHandler(async () => new HandlerResponse({})).lambdaHandler(event, context);
+
+      assert.deepEqual(received, [event, context]);
     });
 
     it('omits the stack from the alert when the error did not capture one', async () => {

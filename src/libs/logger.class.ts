@@ -1,4 +1,5 @@
 import {LogInterface, LogType} from '../interfaces/logger.interface';
+import {maskSensitiveData} from './mask-sensitive-data';
 
 // ─── Internal constants ───────────────────────────────────────────────────────
 
@@ -11,22 +12,8 @@ const MAX_LOG_DETAIL_BYTES = 10_000;
 
 // ─── Logger ───────────────────────────────────────────────────────────────────
 
+/** Writes to CloudWatch through `console`. Credentials and personal data are masked first. */
 export class Logger implements LogInterface {
-  /**
-   * Maps field names to their masking function.  Any key present in this map
-   * will have its value replaced before the log is emitted.
-   * Add new entries here to protect additional sensitive fields.
-   */
-  private readonly maskConfig: Record<string, (value: string) => string>;
-
-  constructor() {
-    this.maskConfig = {
-      password: this.maskAll,
-      email: this.maskEmail,
-      phoneNumber: this.maskPhoneNumber,
-    };
-  }
-
   // ── Public API ─────────────────────────────────────────────────────────────
 
   public debug(msg: string, ...supportingDetails: unknown[]): void {
@@ -67,7 +54,7 @@ export class Logger implements LogInterface {
       return;
     }
 
-    const maskedDetails = this.filterSensitiveData(supportingDetails);
+    const maskedDetails = supportingDetails.map((detail) => maskSensitiveData(detail));
     const serialisedDetail = this.serialiseLogDetail(maskedDetails);
 
     // eslint-disable-next-line no-console
@@ -90,7 +77,9 @@ export class Logger implements LogInterface {
     const payload = maskedDetails.length === 1 ? maskedDetails[0] : maskedDetails;
 
     try {
-      const fullJson = JSON.stringify(payload, this.jsonReplacer.bind(this));
+      const fullJson = JSON.stringify(payload);
+
+      if (fullJson === undefined) return 'undefined';
 
       if (fullJson.length <= MAX_LOG_DETAIL_BYTES) {
         return fullJson;
@@ -104,118 +93,5 @@ export class Logger implements LogInterface {
     } catch {
       return '[Logger: unable to serialise log detail — possible circular reference]';
     }
-  }
-
-  /**
-   * Custom `JSON.stringify` replacer that converts non-plain-object types that
-   * the default serialiser would otherwise lose or misrepresent.
-   *
-   * - `Error` → `{ name, message, stack }` (Error own-properties are not enumerable)
-   */
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private jsonReplacer(_key: string, value: unknown): any {
-    if (value instanceof Error) {
-      return {
-        name: value.name,
-        message: value.message,
-        stack: value.stack,
-      };
-    }
-    return value;
-  }
-
-  // ── Sensitive data filtering ───────────────────────────────────────────────
-
-  /**
-   * Recursively walks every detail in the supporting-details array and applies
-   * `maskSensitiveFields()` to each one.
-   */
-  private filterSensitiveData(details: unknown[]): unknown[] {
-    return details.map((detail) => this.maskSensitiveFields(detail));
-  }
-
-  /**
-   * Recursively replaces values whose key matches a `maskConfig` entry.
-   *
-   * Handles:
-   * - `null` / primitives — returned as-is.
-   * - `Error` instances   — returned as-is (the `jsonReplacer` handles them).
-   * - Arrays              — each element is masked recursively.
-   * - Plain objects       — each key is checked against `maskConfig`; nested
-   *                         objects are masked recursively so sensitive fields
-   *                         are protected regardless of nesting depth.
-   * - Circular references — an object that contains itself (directly or through
-   *                         its children) is replaced with `'[Circular]'` at the
-   *                         point where it repeats, instead of recursing forever.
-   *
-   * @param ancestors - Objects on the path from the root to `value`; internal.
-   */
-  private maskSensitiveFields(value: unknown, ancestors: Set<object> = new Set()): unknown {
-    if (value === null || typeof value !== 'object') return value;
-    if (value instanceof Error) return value;
-    if (ancestors.has(value)) return '[Circular]';
-
-    ancestors.add(value);
-    let maskedValue: unknown;
-
-    if (Array.isArray(value)) {
-      maskedValue = value.map((item) => this.maskSensitiveFields(item, ancestors));
-    } else {
-      const maskedObject: Record<string, unknown> = {};
-      for (const [fieldKey, fieldValue] of Object.entries(value as Record<string, unknown>)) {
-        maskedObject[fieldKey] = this.maskConfig[fieldKey]
-          ? this.maskConfig[fieldKey](fieldValue as string)
-          : this.maskSensitiveFields(fieldValue, ancestors);
-      }
-      maskedValue = maskedObject;
-    }
-
-    // Only ancestors count: the same object appearing twice side by side is not a cycle.
-    ancestors.delete(value);
-    return maskedValue;
-  }
-
-  // ── Masking functions ──────────────────────────────────────────────────────
-
-  /** Replaces the entire value with a fixed mask token. */
-  private maskAll(_value: string): string {
-    return '***MASKED***';
-  }
-
-  /**
-   * Masks an email address while preserving enough characters to identify the
-   * account without exposing the full address.
-   *
-   * | Local part length | Result example              |
-   * |-------------------|-----------------------------|
-   * | > 4 chars         | `jo*******os@example.com`   |
-   * | 3–4 chars         | `j*******e@example.com`     |
-   * | ≤ 2 chars         | `***@example.com`           |
-   */
-  private maskEmail(email: string): string {
-    if (!email?.length) return email;
-
-    const [localPart, domain] = email.split('@');
-
-    if (localPart.length > 4) {
-      return `${localPart.substring(0, 2)}*******${localPart.substring(localPart.length - 2)}@${domain}`;
-    }
-    if (localPart.length > 2) {
-      return `${localPart.substring(0, 1)}*******${localPart.substring(localPart.length - 1)}@${domain}`;
-    }
-
-    return `***@${domain}`;
-  }
-
-  /**
-   * Masks a phone number, retaining only the last four digits.
-   *
-   * @example `+34612345678` → `****5678`
-   */
-  private maskPhoneNumber(phoneNumber: string): string {
-    if (phoneNumber?.length > 4) {
-      return `****${phoneNumber.substring(phoneNumber.length - 4)}`;
-    }
-    return phoneNumber;
   }
 }

@@ -9,3 +9,5 @@ export * from './libs/base-handle.class';
 export * from './libs/compress';
 export * from './libs/dynamodb.class';
 export * from './libs/logger.class';
+export * from './libs/mask-sensitive-data';
+export * from './libs/safe-equal';
