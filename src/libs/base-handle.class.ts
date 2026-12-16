@@ -18,6 +18,7 @@ import {
 } from '../interfaces/handler.interface';
 import {NormalizedApiRequest, NormalizedRequestHeaders} from '../interfaces/request.interface';
 import {Logger} from './logger.class';
+import {maskSensitiveData} from './mask-sensitive-data';
 import {compressAndEncodeGzip} from './compress';
 
 // ─── Module-level shared logger ───────────────────────────────────────────────
@@ -39,6 +40,11 @@ const logger = new Logger();
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type HandlerFunction = (...args: any[]) => Promise<HandlerResponse>;
+
+/** What `lambdaHandler` reads from an error it caught, whoever threw it. */
+type HandledError = Partial<
+  Pick<HandlerError, 'name' | 'message' | 'stack' | 'statusCode' | 'alertFlag' | 'captureStackTraceFlag' | 'headers'>
+>;
 
 // ─── Internal constants ───────────────────────────────────────────────────────
 
@@ -99,6 +105,7 @@ export class HandlerResponse {
  *
  * @example
  * throw new HandlerError('Resource not found', StatusCodes.NOT_FOUND, false, false);
+ * throw new HandlerError('Busy', StatusCodes.TOO_MANY_REQUESTS, false, false, {'Retry-After': '30'});
  */
 export class HandlerError extends Error {
   public readonly statusCode: number;
@@ -112,12 +119,15 @@ export class HandlerError extends Error {
    * `false` → the error is handled silently (returned to the caller with no alert).
    */
   public readonly alertFlag: boolean;
+  /** Response headers sent with the error, e.g. `Retry-After` on a 429 or 503. */
+  public readonly headers?: Record<string, string>;
 
   constructor(
     message: string | ErrorMessage,
     statusCode: number = StatusCodes.INTERNAL_SERVER_ERROR,
     captureStackTrace: boolean = true,
     alert: boolean = true,
+    headers?: Record<string, string>,
   ) {
     const normalisedMessage = typeof message === 'object' ? JSON.stringify(message) : message;
 
@@ -126,6 +136,7 @@ export class HandlerError extends Error {
     this.statusCode = statusCode;
     this.captureStackTraceFlag = captureStackTrace;
     this.alertFlag = alert;
+    this.headers = headers;
     this.name = 'HandlerError';
 
     if (captureStackTrace) {
@@ -184,13 +195,15 @@ class BaseHandler {
    *
    * Override to load SSM parameters, secrets, feature flags, or any external
    * config that should be resolved at cold start and cached across invocations.
+   * The event and the context are there for configuration that depends on the caller.
    *
    * @example
    * protected async load(): Promise<void> {
    *   this.config = await ssmLoader.loadByPath('/my-service/');
    * }
    */
-  protected async load(): Promise<void> {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  protected async load(_event?: unknown, _context?: unknown): Promise<void> {
     // TODO: implement SSM Parameter Store loader (tracked in backlog)
   }
 
@@ -312,7 +325,7 @@ class BaseHandler {
           awsError?.errorMessage ?? 'SNS publish failed — payload too large, check CloudWatch logs for full details';
 
         const retryPublishCommand = new PublishCommand(publishCommandParams);
-        return this.snsClient.send(retryPublishCommand);
+        return await this.snsClient.send(retryPublishCommand);
       }
     }
   }
@@ -355,35 +368,37 @@ class BaseHandler {
   }
 
   /**
-   * Returns a shallow copy of the Lambda event with sensitive fields replaced
-   * by `'<redacted>'` so the event can be safely included in SNS alerts or logs.
-   *
-   * Redacted fields:
-   * - `body.base64`            — may contain large binary payloads
-   * - `headers.authorization`  — Bearer / Basic tokens must not leave the function
+   * Returns a copy of the Lambda event that can leave the account in an alert: credentials and personal data
+   * masked (see `maskSensitiveData`), in the headers and in the JSON body, and without `body.base64`.
    */
-  private sanitiseEventForLogging(rawEvent: Record<string, unknown>): Record<string, unknown> {
-    const sanitisedEvent: Record<string, unknown> = {...rawEvent};
+  private sanitiseEventForLogging(rawEvent: Record<string, unknown>): unknown {
+    let body = rawEvent.body;
 
-    if (sanitisedEvent.body) {
-      const parsedBody: Record<string, unknown> =
-        typeof sanitisedEvent.body === 'string'
-          ? (JSON.parse(sanitisedEvent.body) as Record<string, unknown>)
-          : (sanitisedEvent.body as Record<string, unknown>);
-
-      if (parsedBody?.base64) {
-        sanitisedEvent.body = {...parsedBody, base64: '<redacted>'};
+    if (typeof body === 'string' && body) {
+      try {
+        body = JSON.parse(body);
+      } catch {
+        // Its fields cannot be told apart, so none of it is sent.
+        body = '<redacted: not JSON>';
       }
     }
+    if (body && typeof body === 'object' && 'base64' in body) body = {...body, base64: '<redacted>'};
 
-    if (sanitisedEvent.headers && typeof sanitisedEvent.headers === 'object') {
-      const existingHeaders = sanitisedEvent.headers as Record<string, unknown>;
-      if (existingHeaders.authorization) {
-        sanitisedEvent.headers = {...existingHeaders, authorization: '<redacted>'};
-      }
+    return maskSensitiveData({...rawEvent, ...(body ? {body} : {})});
+  }
+
+  /**
+   * Leaves a trace of an error that is answered to the caller, which Lambda does not report as a failure.
+   * Server faults carry the stack; expected client errors are one line.
+   */
+  private logHandledError(error: HandledError, statusCode: number): void {
+    const summary = {statusCode, name: error.name, message: error.message};
+
+    if (statusCode >= StatusCodes.INTERNAL_SERVER_ERROR) {
+      logger.error('[BaseHandler.lambdaHandler] Request failed', {...summary, stack: error.stack});
+    } else {
+      logger.warn('[BaseHandler.lambdaHandler] Request rejected', summary);
     }
-
-    return sanitisedEvent;
   }
 
   /**
@@ -397,28 +412,31 @@ class BaseHandler {
   private async handleExecutionError(
     caughtError: unknown,
     rawEvent: Record<string, unknown>,
-  ): Promise<{statusCode: number; body: string | null}> {
-    const error = caughtError as {
-      name?: string;
-      message?: string;
-      statusCode?: number;
-      alertFlag?: boolean;
-      captureStackTraceFlag?: boolean;
-      stack?: string;
-    };
+  ): Promise<{statusCode: number; body: string | null; headers?: Record<string, string>}> {
+    const error = caughtError as HandledError;
 
     if (process.env.SNS_TOPIC_ARN_API_ERROR && error?.alertFlag) {
-      await this.sendErrorAlert(error as HandlerError, rawEvent);
+      try {
+        await this.sendErrorAlert(error as HandlerError, rawEvent);
+      } catch (alertError: unknown) {
+        // The caller still gets the answer to the original error.
+        logger.error('[BaseHandler.lambdaHandler] The error alert could not be sent', alertError);
+      }
     }
 
     switch (error?.name) {
       case 'HandlerError':
       case 'ValidationError':
-      case 'MongoServerError':
+      case 'MongoServerError': {
+        const statusCode = error.statusCode ?? StatusCodes.INTERNAL_SERVER_ERROR;
+        this.logHandledError(error, statusCode);
+
         return {
-          statusCode: error?.statusCode ?? StatusCodes.INTERNAL_SERVER_ERROR,
-          body: error?.message ? JSON.stringify(error.message) : null,
+          statusCode,
+          body: error.message ? JSON.stringify(error.message) : null,
+          ...(error.headers ? {headers: error.headers} : {}),
         };
+      }
 
       default:
         logger.error('[BaseHandler.lambdaHandler] Unhandled error — re-throwing', error);
@@ -511,7 +529,9 @@ class BaseHandler {
    * ```
    */
   async lambdaHandler(event: Record<string, unknown>, context: unknown) {
-    logger.info('[BaseHandler.lambdaHandler] Invocation started');
+    logger.info('[BaseHandler.lambdaHandler] Invocation started', {
+      awsRequestId: (context as Partial<Context> | undefined)?.awsRequestId,
+    });
 
     if (this.isKeepLambdaWarmRequest(event)) {
       logger.info('[BaseHandler.lambdaHandler] Keep-warm ping received — returning early');
@@ -521,7 +541,7 @@ class BaseHandler {
     let handlerFnResponse: HandlerResponse | null = null;
 
     try {
-      await this.load();
+      await this.load(event, context);
 
       const parsedEventParameters = await this.localFn(event, context);
       const resourceMap = await this.addResourcesFn();

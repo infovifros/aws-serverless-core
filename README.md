@@ -53,11 +53,20 @@ export const handler = new APIHandler(createItem, {schemaValidator: createItemSc
 Handlers are `async (event, context)`. Lambda `nodejs24.x` and later refuse handlers that declare a
 `callback` parameter.
 
+- A `HandlerError` can carry response headers: `new HandlerError('Busy', 429, false, false, {'Retry-After': '30'})`.
+- Every error answered to the caller is logged: 5xx as an error with its stack, 4xx as a one-line warning.
+
+### Configuration at the start of an invocation
+
+Override `load(event, context)` to read secrets or feature flags before the request is parsed. It runs on every
+invocation, so cache what it loads.
+
 ### Error alerts
 
 When the environment variable `SNS_TOPIC_ARN_API_ERROR` is set, a `HandlerError` whose alert flag is
-`true` (the default) is published to that SNS topic together with the triggering event. The
-`authorization` header and a `base64` body field are redacted. `SERVICE_NAME` is included as the
+`true` (the default) is published to that SNS topic together with the triggering event. Credentials
+and personal data are masked as in the logs, a `base64` body field is removed, and a body that is not JSON is not
+sent. `SERVICE_NAME` is included as the
 project name.
 
 ### Shared resources
@@ -102,8 +111,21 @@ logger.error('[createItem] Failed', error);
 ```
 
 - Details are serialised as JSON, so nested objects and `Error` instances are logged in full.
-- Fields named `password`, `email` and `phoneNumber` are masked at any depth.
+- Credentials (`password`, `authorization`, `token`, `x-api-key`, `clientSecret`, `cookie`…), one-time codes, `email`
+  and `phoneNumber` are masked at any depth, whatever the case or separators of the field name. Masking goes by field
+  name: never write a secret inside the message text.
+- Of an error, only its name, message, code, status, stack and cause are logged, not the request an HTTP client
+  attaches to it.
 - Details over 10,000 characters are truncated; circular references are logged as `[Circular]`.
+
+## Security helpers
+
+```typescript
+import {maskSensitiveData, safeEqual} from '@vifros/aws-serverless-core';
+
+maskSensitiveData({user: 'ana', password: 'x'}); // {user: 'ana', password: '***MASKED***'}; the logger does it for you
+safeEqual(receivedSignature, expectedSignature); // constant-time comparison: use it for secrets, never ===
+```
 
 ## DynamoDB base model
 
